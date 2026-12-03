@@ -1,0 +1,9 @@
+ffmpeg.exe
+ffprobe.exe
+deno.exe
+*.zip
+ffmpeg-master-latest-win64-gpl/
+build/
+dist/
+*.spec
+__pycache__/
