@@ -12,15 +12,19 @@ Video and audio downloader for Windows built on [yt-dlp](https://github.com/yt-d
 - Checks for a new yt-dlp release and installs it automatically
 - Candy corn progress bar 🍬
 
+## Download
+
+Get the latest ZIP from [Releases](../../releases/latest), extract it and run `Pumpkin Video Downloader.exe`.
+
 ## Build
 
 Requirements: Windows 10 or 11, [Python](https://www.python.org/downloads/) 3.10 or newer, and an internet connection.
 
 1. Click **Code → Download ZIP** and extract it.
 2. Double-click `crea_exe.bat`. It installs yt-dlp and PyInstaller, downloads FFmpeg and Deno, and builds the program.
-3. Run `dist\VideoDownloader\VideoDownloader.exe`.
+3. When it finishes, the script shows where the program is.
 
-Keep the whole `VideoDownloader` folder together: the `.exe` does not work on its own.
+Keep the whole program folder together: the `.exe` does not work on its own.
 
 The build script's messages are in Italian.
 
