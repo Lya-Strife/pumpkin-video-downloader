@@ -14,31 +14,39 @@ import zipfile
 from tkinter import filedialog, messagebox, ttk
 
 
-def load_yt_dlp():
-    """Carica yt-dlp, scaricando prima l'ultima versione da GitHub se ce n'è una nuova."""
-    update_dir = os.path.join(
-        os.getenv("LOCALAPPDATA", os.path.expanduser("~")),
-        "PumpkinDownloader",
-        "yt_dlp_update",
-    )
-    os.makedirs(update_dir, exist_ok=True)
+UPDATE_DIR = os.path.join(
+    os.getenv("LOCALAPPDATA", os.path.expanduser("~")),
+    "PumpkinDownloader",
+    "yt_dlp_update",
+)
 
-    if update_dir not in sys.path:
-        sys.path.insert(0, update_dir)
 
+def import_yt_dlp():
+    """Leggero, usato all'avvio: importa la copia di yt-dlp già presente, senza usare la rete."""
+    os.makedirs(UPDATE_DIR, exist_ok=True)
+    if UPDATE_DIR not in sys.path:
+        sys.path.insert(0, UPDATE_DIR)
+
+    import yt_dlp
+    return yt_dlp
+
+
+def update_yt_dlp(on_status):
+    """Pesante, usato al primo Download: scarica l'ultima versione da GitHub se ce n'è una nuova."""
     try:
-        import yt_dlp
-        current_ver = yt_dlp.version.__version__
+        current_ver = import_yt_dlp().version.__version__
     except Exception:
         current_ver = "0.0.0"
 
     try:
+        on_status("checking for engine updates")
         api_url = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
         with urllib.request.urlopen(api_url, timeout=3) as resp:
             latest_ver = json.loads(resp.read().decode("utf-8"))["tag_name"].strip()
 
         if latest_ver != current_ver:
-            _install_yt_dlp(update_dir, latest_ver)
+            on_status("updating download engine")
+            _install_yt_dlp(UPDATE_DIR, latest_ver)
 
             # Ricarica i moduli già in memoria per usare subito la nuova versione
             for mod_name in list(sys.modules):
@@ -48,8 +56,7 @@ def load_yt_dlp():
     except Exception:
         pass  # offline o aggiornamento fallito: si usa la versione già presente
 
-    import yt_dlp
-    return yt_dlp
+    return import_yt_dlp()
 
 
 def _install_yt_dlp(update_dir, version):
@@ -244,18 +251,16 @@ class CandyCornBar(tk.Canvas):
 
 
 class SplashScreen(tk.Toplevel):
-    """Dedicated visual loading UI shown before the main downloader workspace appears."""
+    """Loading screen: runs the real startup steps and closes when they are done."""
 
-    def __init__(self, root, icon_image, on_done):
+    def __init__(self, root, icon_image, steps, on_done):
         super().__init__(root)
+        self.steps = list(steps)  # (message, function, run_in_background)
         self.on_done = on_done
         self.overrideredirect(True)
         self.configure(bg=SPLASH_BG, highlightbackground=ORANGE, highlightthickness=2)
 
         center_window(self, 430, 220)
-        self.update()
-        self.lift()
-        self.attributes("-topmost", True)
 
         # Big pumpkin icon + title
         self.big_icon = icon_image.zoom(2, 2)
@@ -271,7 +276,7 @@ class SplashScreen(tk.Toplevel):
 
         self.step_label = tk.Label(
             self,
-            text="loading interface...",
+            text="starting...",
             font=("Segoe UI", 9, "italic"),
             bg=SPLASH_BG,
             fg=YELLOW,
@@ -280,27 +285,43 @@ class SplashScreen(tk.Toplevel):
 
         self.bar = CandyCornBar(self, height=18, block_width=92, track_bg=PANEL)
         self.bar.pack(fill="x", padx=36)
+
+        self.lift()
+        self.attributes("-topmost", True)
+        self.update()
         self.bar.start_loading()
+        self.after(50, self._next_step)
 
-        self._messages = [
-            "loading interface...",
-            "preparing download engine...",
-            "loading ffmpeg & deno paths...",
-            "fetching theme assets...",
-        ]
-        self._msg_idx = 0
-        self._cycle_id = None
-        self._rotate_text()
-        self.after(2200, self._finish)
+    def _next_step(self):
+        if not self.steps:
+            self._finish()
+            return
+        message, func, in_background = self.steps.pop(0)
+        self.step_label.config(text=message)
+        self.update_idletasks()
 
-    def _rotate_text(self):
-        self.step_label.config(text=self._messages[self._msg_idx % len(self._messages)])
-        self._msg_idx += 1
-        self._cycle_id = self.after(550, self._rotate_text)
+        def run():
+            try:
+                func()
+            except Exception:
+                pass  # lo splash non deve bloccare l'app: l'errore riemerge al Download
+
+        if in_background:
+            worker = threading.Thread(target=run, daemon=True)
+            worker.start()
+            self._wait_for(worker)
+        else:
+            # I widget Tk vanno creati nel thread principale
+            run()
+            self.after(10, self._next_step)
+
+    def _wait_for(self, worker):
+        if worker.is_alive():
+            self.after(30, self._wait_for, worker)
+        else:
+            self._next_step()
 
     def _finish(self):
-        if self._cycle_id is not None:
-            self.after_cancel(self._cycle_id)
         self.bar.reset()
         self.destroy()
         self.on_done()
@@ -345,6 +366,7 @@ class VideoDownloaderApp:
         self.playlist_var = tk.BooleanVar(value=False)
 
         self._yt_dlp = None
+        self._missing_tools = []
         self._status_queue = []
         self._status_index = 0
         self._status_color = YELLOW
@@ -355,11 +377,20 @@ class VideoDownloaderApp:
         self.root.iconphoto(True, self.icon_image)
 
         self.setup_theme()
-        self.build_ui()
 
-        SplashScreen(self.root, self.icon_image, on_done=self.reveal_main_window)
+        steps = [
+            ("loading interface...", self.build_ui, False),
+            ("checking ffmpeg & deno...", self.check_tools, True),
+            ("loading download engine...", import_yt_dlp, True),
+        ]
+        SplashScreen(self.root, self.icon_image, steps, on_done=self.reveal_main_window)
+
+    def check_tools(self):
+        self._missing_tools = [name for name in ("ffmpeg", "deno") if shutil.which(name) is None]
 
     def reveal_main_window(self):
+        if self._missing_tools:
+            self.status_label.config(text=f"Missing: {', '.join(self._missing_tools)}", fg=RED)
         center_window(self.root, self.APP_WIDTH, self.APP_HEIGHT)
         self.root.deiconify()
         # Apply dark title bar on Windows 10/11 once mapped
@@ -646,9 +677,9 @@ class VideoDownloaderApp:
         else:
             tasks = ["fetching video info", "fetching formats", "loading streams"]
         self.start_status_cycle(tasks, YELLOW, use_bar=True)
-        threading.Thread(target=self.run_download, args=(url,), daemon=True).start()
+        threading.Thread(target=self.run_download, args=(url, tasks), daemon=True).start()
 
-    def run_download(self, url):
+    def run_download(self, url, tasks):
         collector = ErrorCollector()
         outtmpl = (
             os.path.join(self.download_dir, "%(playlist_title)s", "%(playlist_index)02d - %(title)s.%(ext)s")
@@ -688,7 +719,8 @@ class VideoDownloaderApp:
             ]
         try:
             if self._yt_dlp is None:
-                self._yt_dlp = load_yt_dlp()
+                self._yt_dlp = update_yt_dlp(lambda msg: self.start_status_cycle([msg]))
+                self.start_status_cycle(tasks)
             with self._yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
             if collector.errors and not self.playlist_var.get():
